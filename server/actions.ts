@@ -33,7 +33,7 @@ function target(item: Item) {
   return item.path;
 }
 
-function safe(p: string) {
+export function safe(p: string) {
   const r = path.resolve(p);
   const home = os.homedir();
   if (r === "/" || r === home || r.split(path.sep).length < 3) return false;

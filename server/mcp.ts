@@ -142,23 +142,35 @@ server.registerTool("run_assay", {
   return text(`Assay ${r.id} finished: ${r.items.length} items.`);
 });
 
+// Mutating tools act only when the caller passes confirm: true, which it should do only after the
+// user has said yes. Without it they change nothing and say what they would have done.
+const needConfirm = (what: string) => ({
+  isError: true as const,
+  content: [{ type: "text" as const, text: `Not done: ${what}. Ask the user for their approval, then call again with confirm: true.` }],
+});
+
 server.registerTool("quarantine", {
-  description: "Move an AI model, app or editor extension into Assay's quarantine, where nothing will open or load it. Fully reversible with release. Only do this when the user has agreed.",
-  inputSchema: { name: z.string() },
-}, async ({ name }) => {
+  description: "Move an AI model, app or editor extension into Assay's quarantine, where nothing will open or load it. Fully reversible with release. Changes nothing unless confirm is true; set it only after the user has agreed.",
+  inputSchema: { name: z.string(), confirm: z.boolean().optional().describe("Must be true, and only after the user has explicitly agreed") },
+}, async ({ name, confirm }) => {
   const { item } = await resolve(name);
+  if (confirm !== true) return needConfirm(`quarantining "${item.name}" (${item.path}) would stop anything opening or loading it`);
   return text(await post("/api/actions/quarantine", { itemId: item.id }));
 });
 
 server.registerTool("release", {
-  description: "Put a quarantined item back exactly where it was. Lists what's held when called without a name.",
-  inputSchema: { name: z.string().optional() },
-}, async ({ name }) => {
+  description: "Put a quarantined item back exactly where it was. Lists what's held when called without a name. Putting something back changes nothing unless confirm is true; set it only after the user has agreed.",
+  inputSchema: { name: z.string().optional(), confirm: z.boolean().optional().describe("Must be true, and only after the user has explicitly agreed") },
+}, async ({ name, confirm }) => {
   const held = await call<QuarantineRecord[]>("/api/quarantine");
   if (!name) return text(held.map((h) => ({ name: h.name, from: h.from, at: new Date(h.at).toISOString() })));
   const rec = held.find((h) => h.name.toLowerCase().includes(name.toLowerCase()));
   if (!rec) throw new Error(`Nothing quarantined matches "${name}".`);
+  if (confirm !== true) return needConfirm(`releasing "${rec.name}" would put it back at ${rec.from}`);
   return text(await post("/api/actions/release", { recordId: rec.id }));
 });
 
-await server.connect(new StdioServerTransport());
+export { server };
+
+// Tests import this module to inspect the tools without opening stdio.
+if (!process.env.ASSAY_MCP_NO_STDIO) await server.connect(new StdioServerTransport());

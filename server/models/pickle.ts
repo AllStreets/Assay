@@ -273,12 +273,15 @@ export async function scanPickleFile(path: string): Promise<{ format: "pickle" |
 
 // ---------- safetensors ----------
 
+const isObject = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v);
+
 export async function readSafetensors(path: string) {
   const r = await FileReader.open(path, 0, 1 << 20);
   try {
     const n = await r.u64();
     if (n <= 0 || n > 100 * 1024 * 1024) throw new Error("Not a safetensors header");
     const header = JSON.parse((await r.bytes(n)).toString("utf8")) as Record<string, { dtype: string; shape: number[] } | Record<string, string>>;
+    if (!isObject(header)) throw new Error("Corrupt safetensors header: not a table of tensors");
     let parameters = 0;
     let tensors = 0;
     const dtypes = new Map<string, number>();
@@ -286,6 +289,9 @@ export async function readSafetensors(path: string) {
     for (const [name, t] of Object.entries(header)) {
       if (name === "__metadata__") continue;
       const info = t as { dtype: string; shape: number[] };
+      if (!isObject(info) || typeof info.dtype !== "string" || !Array.isArray(info.shape) || !info.shape.every((d) => Number.isInteger(d) && d >= 0)) {
+        throw new Error(`Corrupt safetensors header: bad entry for ${name}`);
+      }
       const p = info.shape.reduce((a, b) => a * b, 1);
       parameters += p;
       tensors++;

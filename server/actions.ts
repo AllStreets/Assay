@@ -176,8 +176,9 @@ async function teardownUp() {
   return fetch(`${TEARDOWN}/api/focus`, { method: "HEAD", signal: AbortSignal.timeout(800) }).then(() => true, () => false);
 }
 
-export async function openInTeardown(itemId: unknown, page: unknown): Promise<ActionResult> {
-  if (!(await teardownInstalled())) throw new Error("Teardown isn’t installed in /Applications.");
+// `installed` is a parameter so a test can answer for a Mac without Teardown.
+export async function openInTeardown(itemId: unknown, page: unknown, installed = teardownInstalled): Promise<ActionResult> {
+  if (!(await installed())) throw new Error("Teardown isn’t installed in /Applications.");
   let target: string;
   if (page === "permissions" || page === "changes") target = `#/${page}`;
   else {

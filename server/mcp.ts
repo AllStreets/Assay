@@ -143,9 +143,13 @@ server.registerTool("run_assay", {
 });
 
 server.registerTool("quarantine", {
-  description: "Move an AI model, app or editor extension into Assay's quarantine, where nothing will open or load it. Fully reversible with release. Only do this when the user has agreed.",
-  inputSchema: { name: z.string() },
-}, async ({ name }) => {
+  description: "Move an AI model, app or editor extension into Assay's quarantine, where nothing will open or load it. Fully reversible with release. Ask the user first, naming the item, and set confirm to true only after they've agreed.",
+  inputSchema: {
+    name: z.string(),
+    confirm: z.boolean().describe("true only if the user has agreed to quarantine this item. Anything else is refused and nothing moves."),
+  },
+}, async ({ name, confirm }) => {
+  if (confirm !== true) throw new Error(`Not quarantined: the user hasn't agreed. Ask them about "${name}", then call again with confirm set to true.`);
   const { item } = await resolve(name);
   return text(await post("/api/actions/quarantine", { itemId: item.id }));
 });

@@ -17,8 +17,11 @@ function firstJson<T>(text: string): T | undefined {
   }
 }
 
-async function which(cmd: string) {
-  const r = await run("/bin/sh", ["-lc", `command -v ${cmd}`], 5_000);
+// How the package collectors start a process. Tests pass their own to stand in for the machine.
+type Runner = typeof run;
+
+async function which(cmd: string, exec: Runner = run) {
+  const r = await exec("/bin/sh", ["-lc", `command -v ${cmd}`], 5_000);
   return r.ok ? r.stdout.trim().split("\n")[0] : undefined;
 }
 
@@ -26,8 +29,8 @@ const q = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 
 // Every copy of a tool on this Mac, not just the first one on PATH: a Mac app and a
 // terminal see different PATHs, and version managers keep several side by side.
-async function copies(name: string, known: string[]): Promise<string[]> {
-  const fromShell = (await run("/bin/zsh", ["-lic", `whence -ap ${name}`], 8_000)).stdout.split("\n").map((s) => s.trim()).filter((s) => s.startsWith("/"));
+async function copies(name: string, known: string[], exec: Runner): Promise<string[]> {
+  const fromShell = (await exec("/bin/zsh", ["-lic", `whence -ap ${name}`], 8_000)).stdout.split("\n").map((s) => s.trim()).filter((s) => s.startsWith("/"));
   const out: string[] = [];
   const seen = new Set<string>();
   for (const p of [...fromShell, ...known]) {
@@ -45,7 +48,7 @@ async function versionDirs(root: string, bin: string) {
 
 // Node installs Assay knows to look for besides PATH: Homebrew, the official installer,
 // nvm, fnm, volta and asdf.
-async function npmCandidates() {
+async function npmCandidates(exec: Runner) {
   const known = [
     "/opt/homebrew/bin/npm", "/usr/local/bin/npm",
     ...(await versionDirs(path.join(HOME, ".nvm", "versions", "node"), "bin/npm")),
@@ -53,17 +56,17 @@ async function npmCandidates() {
     ...(await versionDirs(path.join(HOME, ".asdf", "installs", "nodejs"), "bin/npm")),
     path.join(HOME, ".volta", "bin", "npm"),
   ];
-  return copies("npm", known);
+  return copies("npm", known, exec);
 }
 
-async function pythonCandidates() {
+async function pythonCandidates(exec: Runner) {
   const known = [
     "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3",
     ...(await versionDirs("/Library/Frameworks/Python.framework/Versions", "bin/python3")),
     ...(await versionDirs(path.join(HOME, ".pyenv", "versions"), "bin/python3")),
     ...["anaconda3", "miniconda3", "miniforge3", "opt/anaconda3", "opt/miniconda3"].map((d) => path.join(HOME, d, "bin", "python3")),
   ];
-  return copies("python3", known);
+  return copies("python3", known, exec);
 }
 
 interface BrewInfo {
@@ -71,9 +74,9 @@ interface BrewInfo {
   casks: { token: string; name?: string[]; installed?: string; version?: string; outdated?: boolean }[];
 }
 
-async function homebrew(onItem: (i: Item) => void, items: Item[]) {
-  const brew = (await which("brew")) ?? "/opt/homebrew/bin/brew";
-  const r = await run(brew, ["info", "--json=v2", "--installed"], 120_000);
+async function homebrew(onItem: (i: Item) => void, items: Item[], exec: Runner) {
+  const brew = (await which("brew", exec)) ?? "/opt/homebrew/bin/brew";
+  const r = await exec(brew, ["info", "--json=v2", "--installed"], 120_000);
   const info = firstJson<BrewInfo>(r.stdout);
   if (!info) return;
   for (const f of info.formulae) {
@@ -104,19 +107,19 @@ function nodeLabel(bin: string, version: string) {
   return `Node ${version}${via ? ` (${via})` : ""}`;
 }
 
-async function npmGlobal(onItem: (i: Item) => void, items: Item[]) {
+async function npmGlobal(onItem: (i: Item) => void, items: Item[], exec: Runner) {
   const seen = new Set<string>();
-  for (const npm of await npmCandidates()) {
+  for (const npm of await npmCandidates(exec)) {
     if (!(await exists(npm))) continue;
     const bin = path.dirname(npm);
     // Each npm runs with its own node first on PATH, the way its shell would run it.
     // A clean environment, so npm settings inherited by the engine (npm_config_prefix and
     // the like) can't point every install at the same folder.
-    const sh = (args: string) => run("/bin/sh", ["-c", `/usr/bin/env -i HOME=${q(HOME)} PATH=${q(bin)}:/usr/bin:/bin ${q(npm)} ${args}`], 120_000);
+    const sh = (args: string) => exec("/bin/sh", ["-c", `/usr/bin/env -i HOME=${q(HOME)} PATH=${q(bin)}:/usr/bin:/bin ${q(npm)} ${args}`], 120_000);
     const root = (await sh("root -g")).stdout.trim();
     if (!root || seen.has(root)) continue;
     seen.add(root);
-    const nodeVersion = (await run(path.join(bin, "node"), ["--version"], 5_000)).stdout.trim().replace(/^v/, "");
+    const nodeVersion = (await exec(path.join(bin, "node"), ["--version"], 5_000)).stdout.trim().replace(/^v/, "");
     const env = nodeLabel(bin, nodeVersion || "?");
     const r = await sh("ls -g --all --json --long=false");
     await npmTree(firstJson<NpmTree>(r.stdout), { bin, root, env }, onItem, items);
@@ -157,19 +160,19 @@ function pythonLabel(prefix: string, version = "?") {
   return `Python ${version}${via ? ` (${via})` : ""}`;
 }
 
-async function pip(onItem: (i: Item) => void, items: Item[]) {
+async function pip(onItem: (i: Item) => void, items: Item[], exec: Runner) {
   const seen = new Set<string>();
-  for (const py of await pythonCandidates()) {
+  for (const py of await pythonCandidates(exec)) {
     if (!(await exists(py))) continue;
-    const [real, pyVersion] = (await run(py, ["-c", "import sys,platform;print(sys.prefix);print(platform.python_version())"], 10_000)).stdout.trim().split("\n");
+    const [real, pyVersion] = (await exec(py, ["-c", "import sys,platform;print(sys.prefix);print(platform.python_version())"], 10_000)).stdout.trim().split("\n");
     if (!real || seen.has(real)) continue;
     seen.add(real);
-    const r = await run(py, ["-m", "pip", "list", "--format=json", "--disable-pip-version-check"], 60_000);
+    const r = await exec(py, ["-m", "pip", "list", "--format=json", "--disable-pip-version-check"], 60_000);
     let pkgs = firstJson<{ name: string; version: string }[]>(r.stdout);
     let how = "pip list";
     if (!pkgs) {
       // pip itself can crash on one malformed package; Python's own metadata still lists them all.
-      const meta = await run(py, ["-c", "import json,importlib.metadata as m;print(json.dumps(sorted({(d.metadata['Name'] or '').lower():{'name':d.metadata['Name'],'version':d.version} for d in m.distributions() if d.metadata['Name']}.values(),key=lambda x:x['name'].lower())))"], 30_000);
+      const meta = await exec(py, ["-c", "import json,importlib.metadata as m;print(json.dumps(sorted({(d.metadata['Name'] or '').lower():{'name':d.metadata['Name'],'version':d.version} for d in m.distributions() if d.metadata['Name']}.values(),key=lambda x:x['name'].lower())))"], 30_000);
       pkgs = firstJson<{ name: string; version: string }[]>(meta.stdout);
       how = "Python’s package metadata";
     }
@@ -191,11 +194,11 @@ async function pip(onItem: (i: Item) => void, items: Item[]) {
   }
 }
 
-export async function collectPackages(onItem: (i: Item) => void): Promise<Item[]> {
+export async function collectPackages(onItem: (i: Item) => void, exec: Runner = run): Promise<Item[]> {
   const items: Item[] = [];
-  await homebrew(onItem, items).catch(() => {});
-  await npmGlobal(onItem, items).catch(() => {});
-  await pip(onItem, items).catch(() => {});
+  await homebrew(onItem, items, exec).catch(() => {});
+  await npmGlobal(onItem, items, exec).catch(() => {});
+  await pip(onItem, items, exec).catch(() => {});
   return items;
 }
 

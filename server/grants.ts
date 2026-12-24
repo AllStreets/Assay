@@ -57,7 +57,8 @@ async function query(db: string) {
 }
 
 // Writes each app's allowed grants into item.meta.reach (service keys, strongest first).
-export async function attachReach(items: Item[]): Promise<{ read: boolean; reason?: string }> {
+// `dbs` is there so tests can read a seeded database instead of this Mac's records.
+export async function attachReach(items: Item[], dbs: string[] = DBS): Promise<{ read: boolean; reason?: string }> {
   const apps = items.filter((i) => i.kind === "app");
   const byId = new Map<string, Item>();
   for (const a of apps) if (a.meta.bundleId) byId.set(String(a.meta.bundleId), a);
@@ -69,7 +70,7 @@ export async function attachReach(items: Item[]): Promise<{ read: boolean; reaso
   let read = false;
   let reason: string | undefined;
   const found = new Map<string, Set<string>>();
-  for (const db of DBS) {
+  for (const db of dbs) {
     const r = await query(db);
     if (!r.ok) {
       reason = /authorization denied|unable to open|not permitted/i.test(r.stderr) ? "Assay needs Full Disk Access to read the permissions you’ve granted." : r.stderr.trim().split("\n")[0];

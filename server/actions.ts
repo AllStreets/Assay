@@ -138,20 +138,27 @@ export async function trash(itemId: unknown): Promise<ActionResult> {
   return { ok: true, message: `${item.name} is in the Trash. Put it back from there any time.` };
 }
 
+const shellQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+
+// The package manager call for an item: its arguments, and the line the login shell runs.
+export function updateCommand(item: Item): { argv: string[]; script: string } {
+  let argv: string[];
+  if (item.kind === "brew") argv = ["brew", "upgrade", item.name];
+  else if (item.kind === "npm-global") argv = [path.join(String(item.meta.bin), "npm"), "install", "-g", `${item.name}@latest`];
+  else if (item.kind === "pip") argv = [path.join(String(item.meta.environment), "bin", "python3"), "-m", "pip", "install", "--upgrade", item.name];
+  else throw new Error("Assay can’t update this kind of item.");
+  // npm runs with its own node first on PATH, so it updates the install it came from.
+  const env = item.kind === "npm-global" ? `/usr/bin/env -u npm_config_prefix -u NPM_CONFIG_PREFIX PATH=${shellQuote(String(item.meta.bin))}:"$PATH" ` : "";
+  return { argv, script: env + argv.map(shellQuote).join(" ") };
+}
+
 // Updates run the item's own package manager, so the result is exactly what that tool does.
 export async function update(itemId: unknown): Promise<ActionResult> {
   const item = await find(itemId);
-  let cmd: string[];
-  if (item.kind === "brew") cmd = ["brew", "upgrade", item.name];
-  else if (item.kind === "npm-global") cmd = [path.join(String(item.meta.bin), "npm"), "install", "-g", `${item.name}@latest`];
-  else if (item.kind === "pip") cmd = [path.join(String(item.meta.environment), "bin", "python3"), "-m", "pip", "install", "--upgrade", item.name];
-  else throw new Error("Assay can’t update this kind of item.");
-  const quoted = cmd.map((c) => `'${c.replace(/'/g, "'\\''")}'`).join(" ");
-  // npm runs with its own node first on PATH, so it updates the install it came from.
-  const env = item.kind === "npm-global" ? `/usr/bin/env -u npm_config_prefix -u NPM_CONFIG_PREFIX PATH='${String(item.meta.bin).replace(/'/g, "'\\''")}':"$PATH" ` : "";
-  const r = await run("/bin/sh", ["-lc", env + quoted], 600_000);
+  const { argv, script } = updateCommand(item);
+  const r = await run("/bin/sh", ["-lc", script], 600_000);
   if (!r.ok) throw new Error((r.stderr || r.stdout).trim().split("\n").slice(-3).join(" ") || "The update failed.");
-  return { ok: true, message: `${item.name} was updated with ${cmd[0] === "brew" ? "Homebrew" : cmd.includes("pip") ? "pip" : "npm"}. Run the assay again to confirm the fix.` };
+  return { ok: true, message: `${item.name} was updated with ${argv[0] === "brew" ? "Homebrew" : argv.includes("pip") ? "pip" : "npm"}. Run the assay again to confirm the fix.` };
 }
 
 export async function reveal(itemId: unknown) {

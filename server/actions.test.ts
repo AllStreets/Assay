@@ -37,7 +37,31 @@ before(async () => {
   await fs.mkdir(path.dirname(blob), { recursive: true });
   await fs.writeFile(manifest, "{}");
   await fs.writeFile(blob, "big weights");
-  await seed([item("tiny", "model-file", file), item("llama3", "ollama-model", manifest), item("sys", "model-file", "/usr/local/lib/evil.gguf")]);
+  // Stand-ins for the three package managers. Each records what it was given, so update() can
+  // run for real without touching anything installed. brew is found on PATH, which the login
+  // shell takes from .profile; npm and python3 are called by their full paths.
+  const stub = [
+    "#!/bin/sh",
+    `printf '%s\\n' "$0" "$@" > "$HOME/argv.log"`,
+    `printf '%s\\n' "$PATH" "\${npm_config_prefix-unset}" "\${NPM_CONFIG_PREFIX-unset}" > "$HOME/env.log"`,
+  ].join("\n");
+  for (const p of [["stubs", "brew"], ["it's node", "bin", "npm"], ["venv", "bin", "python3"]]) {
+    const f = path.join(home, ...p);
+    await fs.mkdir(path.dirname(f), { recursive: true });
+    await fs.writeFile(f, stub, { mode: 0o755 });
+  }
+  await fs.writeFile(path.join(home, ".profile"), 'PATH="$HOME/stubs:$PATH"\n');
+  process.env.npm_config_prefix = "/inherited";
+  process.env.NPM_CONFIG_PREFIX = "/inherited";
+  const pkg = (id: string, kind: Item["kind"], name: string, meta: Item["meta"] = {}): Item => ({ ...item(id, kind, ""), name, meta });
+  await seed([
+    item("tiny", "model-file", file), item("llama3", "ollama-model", manifest), item("sys", "model-file", "/usr/local/lib/evil.gguf"),
+    pkg("brew", "brew", "assay-test-formula"),
+    pkg("npm", "npm-global", "assay-test-pkg", { bin: path.join(home, "it's node", "bin") }),
+    pkg("pip", "pip", "assay-test-dist", { environment: path.join(home, "venv") }),
+    pkg("quote", "brew", `it's; touch "$HOME/pwned"`),
+    pkg("app", "app", "Some App"),
+  ]);
   actions = await import("./actions.js");
 });
 
@@ -85,4 +109,69 @@ test("safe() refuses system paths and anything outside home or Applications", ()
 
 test("quarantine refuses an item whose path is outside the allowed locations", async () => {
   await assert.rejects(() => actions.quarantine("sys"), /won’t move anything/);
+});
+
+const lines = async (f: string) => (await fs.readFile(path.join(home, f), "utf8")).split("\n").slice(0, -1);
+
+test("update runs brew upgrade", async () => {
+  const r = await actions.update("brew");
+  assert.deepEqual(await lines("argv.log"), [path.join(home, "stubs", "brew"), "upgrade", "assay-test-formula"]);
+  assert.match(r.message, /updated with Homebrew/);
+});
+
+test("update runs the install's own npm, its bin first on PATH and no inherited prefix", async () => {
+  const bin = path.join(home, "it's node", "bin");
+  const r = await actions.update("npm");
+  assert.deepEqual(await lines("argv.log"), [path.join(bin, "npm"), "install", "-g", "assay-test-pkg@latest"]);
+  const [PATH, lower, upper] = await lines("env.log");
+  assert.ok(PATH.startsWith(`${bin}:`), PATH);
+  assert.deepEqual([lower, upper], ["unset", "unset"]);
+  assert.match(r.message, /updated with npm/);
+});
+
+test("update upgrades with the environment's own python", async () => {
+  const r = await actions.update("pip");
+  assert.deepEqual(await lines("argv.log"), [path.join(home, "venv", "bin", "python3"), "-m", "pip", "install", "--upgrade", "assay-test-dist"]);
+  assert.match(r.message, /updated with pip/);
+});
+
+test("a name with a single quote reaches the package manager as one argument", async () => {
+  await actions.update("quote");
+  assert.deepEqual((await lines("argv.log")).slice(1), ["upgrade", `it's; touch "$HOME/pwned"`]);
+  assert.equal(await fs.stat(path.join(home, "pwned")).then(() => true, () => false), false);
+});
+
+test("update refuses a kind that has no package manager", async () => {
+  await assert.rejects(() => actions.update("app"), /can’t update this kind/);
+});
+
+const command = (kind: Item["kind"], name: string, meta: Item["meta"] = {}) => actions.updateCommand({ ...item("x", kind, ""), name, meta });
+
+test("updateCommand builds the exact brew, npm-global and pip commands", () => {
+  assert.deepEqual(command("brew", "wget"), {
+    argv: ["brew", "upgrade", "wget"],
+    script: `'brew' 'upgrade' 'wget'`,
+  });
+  assert.deepEqual(command("npm-global", "@scope/tool", { bin: "/opt/node/bin" }), {
+    argv: ["/opt/node/bin/npm", "install", "-g", "@scope/tool@latest"],
+    script: `/usr/bin/env -u npm_config_prefix -u NPM_CONFIG_PREFIX PATH='/opt/node/bin':"$PATH" '/opt/node/bin/npm' 'install' '-g' '@scope/tool@latest'`,
+  });
+  assert.deepEqual(command("pip", "requests", { environment: "/opt/venv" }), {
+    argv: ["/opt/venv/bin/python3", "-m", "pip", "install", "--upgrade", "requests"],
+    script: `'/opt/venv/bin/python3' '-m' 'pip' 'install' '--upgrade' 'requests'`,
+  });
+});
+
+test("updateCommand quotes single quotes in names and in the npm bin path", () => {
+  assert.equal(command("brew", "o'brien").script, String.raw`'brew' 'upgrade' 'o'\''brien'`);
+  assert.equal(
+    command("npm-global", "a'b", { bin: "/x/it's/bin" }).script,
+    String.raw`/usr/bin/env -u npm_config_prefix -u NPM_CONFIG_PREFIX PATH='/x/it'\''s/bin':"$PATH" '/x/it'\''s/bin/npm' 'install' '-g' 'a'\''b@latest'`,
+  );
+});
+
+test("updateCommand throws for every kind without a package manager", () => {
+  for (const kind of ["app", "model-file", "hf-model", "ollama-model", "editor-extension"] as const) {
+    assert.throws(() => command(kind, "x"), /can’t update this kind/, kind);
+  }
 });

@@ -1,4 +1,4 @@
-import { watch, promises as fs } from "node:fs";
+import { watch as fsWatch, promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Item } from "../shared/types.js";
@@ -83,21 +83,44 @@ async function newStoreModels() {
   for (const i of items) if (i.kind !== "model-file") await admit(i, "It hasn’t been loaded yet.");
 }
 
-export async function startWatching() {
-  for (const dir of APP_DIRS) {
+export type Watch = (
+  dir: string,
+  options: { recursive: boolean },
+  onChange: (event: string, file: string | null) => void,
+) => { close(): void; on(event: "error", listener: (e: Error) => void): unknown };
+
+export interface WatchOptions {
+  appDirs?: string[];
+  // How long each kind of arrival must be quiet before it is read, in milliseconds.
+  settleMs?: { app: number; store: number; file: number };
+  watch?: Watch;
+}
+
+// Returns a function that stops watching and drops anything still settling.
+export async function startWatching({ appDirs = APP_DIRS, settleMs = { app: 4_000, store: 6_000, file: 5_000 }, watch = fsWatch }: WatchOptions = {}) {
+  const watchers: ReturnType<Watch>[] = [];
+  // A folder that can't be watched is skipped. Some failures arrive later as an "error"
+  // event, which would end the engine if nothing listened for it.
+  const add = (dir: string, recursive: boolean, onChange: (file: string | null) => void) => {
     try {
-      watch(dir, (_e, f) => f && f.endsWith(".app") && settle(`app:${f}`, 4_000, () => newApp(path.join(dir, f))));
+      const w = watch(dir, { recursive }, (_e, f) => onChange(f));
+      w.on("error", () => w.close());
+      watchers.push(w);
     } catch {}
+  };
+  for (const dir of appDirs) {
+    add(dir, false, (f) => f && f.endsWith(".app") && settle(`app:${f}`, settleMs.app, () => newApp(path.join(dir, f))));
   }
   for (const dir of MODEL_DIRS) {
-    try {
-      watch(dir, { recursive: true }, () => settle("stores", 6_000, newStoreModels));
-    } catch {}
+    add(dir, true, () => settle("stores", settleMs.store, newStoreModels));
   }
   const folders = (await getSettings()).modelFolders;
   for (const dir of folders) {
-    try {
-      watch(dir, { recursive: true }, (_e, f) => f && isWeightFile(f) && settle(`file:${dir}/${f}`, 5_000, () => newModelFile(path.join(dir, f), "Folder")));
-    } catch {}
+    add(dir, true, (f) => f && isWeightFile(f) && settle(`file:${dir}/${f}`, settleMs.file, () => newModelFile(path.join(dir, f), "Folder")));
   }
+  return () => {
+    for (const w of watchers) w.close();
+    for (const t of pending.values()) clearTimeout(t);
+    pending.clear();
+  };
 }

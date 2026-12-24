@@ -98,6 +98,7 @@ export async function readGguf(path: string): Promise<GgufReport> {
     for (let i = 0; i < tensorCount; i++) {
       const name = await str(r);
       const dims = await r.u32();
+      if (dims > 4) throw new Error(`Corrupt GGUF header: a tensor with ${dims} dimensions`); // ggml's limit
       let n = 1;
       for (let d = 0; d < dims; d++) n *= await r.u64();
       const type = await r.u32();
